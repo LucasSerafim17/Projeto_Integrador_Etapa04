@@ -1,0 +1,10 @@
+V3 - Open Industry Project
+1. Pare a simulacao e substitua o programa Main pelo Main.st.
+2. PLC Connections: pt_16 Button output -> Main.Botao; pt_17 Button output -> Main.ResetFisico. Remova a antiga conexao de Reset. Nao conecte Start ou Reset a uma saida de componente. Mantenha pt_1 e pt_14 Run -> Main.Motor, Speed -> Main.Velocidade, pt_3 Presence -> Main.Sensor.
+3. Selecione as variaveis do programa atual ao refazer conexoes. Se usar as esteiras curvas, configure suas tags tambem.
+4. Confira Problems, Controller Properties, publicacao OPC UA e porta 4843. Desmarque e remarque a publicacao se necessario. Pressione Play (nao Pause).
+5. Na pasta do projeto: python -m pip install -r requirements.txt ; python -m streamlit run app.py
+6. Diagnostico: liste os NodeIds e verifique Start e Reset com escrita Sim. Se faltarem tags, confira compilacao, controlador/porta e publicacao.
+7. Teste reset, partida, parada e os botoes fisicos. Meta ou parada exige nova partida. Reset para a esteira.
+Referencia CTU R: https://www.openindustryproject.org/plc/
+Codigo Python validado sintaticamente; teste real OPC UA e compilacao ST dependem do simulador.
