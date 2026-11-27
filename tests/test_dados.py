@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 @pytest.fixture
 def preparar(monkeypatch, tmp_path):
+    monkeypatch.setenv("DB_MODE", "sqlite")
+    monkeypatch.setenv("APP_MODO_DEMO", "0")
     monkeypatch.setenv("DATABASE_URL", "sqlite:///" + str(tmp_path / "teste.db"))
     from banco_dados import obter_engine, inicializar_banco
     obter_engine.cache_clear()

@@ -1,7 +1,7 @@
 """Processo didático: motor, esteira e sensor simulados.
 
-NÃO é a comunicação OPC UA. Essa conexão será implementada na Etapa 06,
-após identificar os NodeIds do Open Industry Project da turma.
+NÃO é a comunicação OPC UA. Está disponível somente se o usuário escolher
+explicitamente PROCESSO_MODO=simulado; o padrão do projeto é OPC UA.
 """
 import random
 from datetime import datetime

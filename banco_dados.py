@@ -1,16 +1,25 @@
-"""Persistência do supervisório (SQLite para demonstração ou MySQL).
+"""Persistência do supervisório. MySQL do SENAI por padrão; SQLite só offline.
 
-Para MySQL: DATABASE_URL=mysql+pymysql://usuario:senha@servidor:3306/supervisorio
-A aplicação não cria bancos MySQL, somente as tabelas dentro do banco existente.
+As cinco tabelas usam um prefixo próprio porque o database ``senai`` é coletivo.
+A aplicação nunca cria/apaga databases e nunca altera tabelas de outros grupos.
 """
 from __future__ import annotations
 
 import os
-from datetime import datetime
+from datetime import datetime, date, time, timedelta
 from functools import lru_cache
+import re
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, select
+import pandas as pd
+
+from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text, create_engine, select, text
+from sqlalchemy.engine import URL
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+
+PREFIXO = os.getenv("DB_TABLE_PREFIX", "pi_lserafim_")
+if not re.fullmatch(r"[a-z][a-z0-9_]{2,29}_", PREFIXO):
+    raise ValueError("DB_TABLE_PREFIX inválido: use letras minúsculas, números e '_' final (4-31 caracteres).")
 
 
 class Base(DeclarativeBase):
@@ -18,7 +27,7 @@ class Base(DeclarativeBase):
 
 
 class Usuario(Base):
-    __tablename__ = "usuarios"
+    __tablename__ = PREFIXO + "usuarios"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     nome: Mapped[str] = mapped_column(String(60), unique=True, nullable=False, index=True)
     senha_hash: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -28,14 +37,14 @@ class Usuario(Base):
 
 
 class Equipamento(Base):
-    __tablename__ = "equipamentos"
+    __tablename__ = PREFIXO + "equipamentos"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     nome: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
     setor: Mapped[str] = mapped_column(String(80), nullable=False, default="Linha demonstrativa")
 
 
 class EventoProcesso(Base):
-    __tablename__ = "eventos_processo"
+    __tablename__ = PREFIXO + "eventos_processo"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     data_hora: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now, index=True)
     equipamento: Mapped[str] = mapped_column(String(80), nullable=False)
@@ -46,7 +55,7 @@ class EventoProcesso(Base):
 
 
 class Medicao(Base):
-    __tablename__ = "medicoes"
+    __tablename__ = PREFIXO + "medicoes"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     data_hora: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now, index=True)
     temperatura: Mapped[float] = mapped_column(Float, nullable=False)
@@ -57,7 +66,7 @@ class Medicao(Base):
 
 
 class EstadoProcesso(Base):
-    __tablename__ = "estado_processo"
+    __tablename__ = PREFIXO + "estado_processo"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     motor_ligado: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     velocidade: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -67,14 +76,68 @@ class EstadoProcesso(Base):
     ultimo_tick: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class MedicaoOPC(Base):
+    """Historico real do Open Industry Project (m/s, nao RPM)."""
+    __tablename__ = PREFIXO + "medicoes_opc"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    data_hora: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now, index=True)
+    start: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    motor_ligado: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    sensor_ativo: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    velocidade_ms: Mapped[float] = mapped_column(Float, nullable=False)
+    quantidade: Mapped[int] = mapped_column(Integer, nullable=False)
+    limite: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 PERFIS = ("admin", "operador", "engenheiro")
+
+
+def modo_banco() -> str:
+    modo = os.getenv("DB_MODE", "mysql").strip().lower()
+    if modo not in ("mysql", "sqlite"):
+        raise ValueError("DB_MODE deve ser mysql ou sqlite.")
+    return modo
+
+
+def descricao_banco() -> str:
+    if modo_banco() == "sqlite":
+        return "SQLite local (offline; NÃO é o MySQL exigido)"
+    return f"MySQL {os.getenv('DB_HOST', '10.189.87.231')}:{os.getenv('DB_PORT', '3306')}/{os.getenv('DB_NAME', 'senai')}"
 
 
 @lru_cache(maxsize=1)
 def obter_engine():
-    url = os.getenv("DATABASE_URL", "sqlite:///./dados_supervisorio.db")
-    argumentos = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    return create_engine(url, pool_pre_ping=True, connect_args=argumentos)
+    if modo_banco() == "sqlite":
+        endereco = os.getenv("DATABASE_URL", "sqlite:///./dados_supervisorio.db")
+        if not endereco.startswith("sqlite"):
+            raise ValueError("No modo offline, DATABASE_URL precisa ser SQLite.")
+        return create_engine(endereco, pool_pre_ping=True,
+                             connect_args={"check_same_thread": False})
+    # URL.create aceita senhas com @, #, : e outros caracteres sem codificação manual.
+    senha = os.getenv("DB_PASSWORD", "")
+    if not senha:
+        raise RuntimeError("Configure DB_PASSWORD no .env (não inclua a senha no código).")
+    url = URL.create(
+        drivername="mysql+pymysql",
+        username=os.getenv("DB_USER", "mysql"),
+        password=senha,
+        host=os.getenv("DB_HOST", "10.189.87.231"),
+        port=int(os.getenv("DB_PORT", "3306")),
+        database=os.getenv("DB_NAME", "senai"),
+        query={"charset": "utf8mb4"},
+    )
+    return create_engine(url, pool_pre_ping=True, pool_recycle=1800,
+                         pool_timeout=10, connect_args={"connect_timeout": 7,
+                         "read_timeout": 15, "write_timeout": 15})
+
+
+def testar_conexao() -> dict:
+    """Somente consulta; não cria tabelas, não altera registros."""
+    with obter_engine().connect() as conexao:
+        retorno = conexao.execute(text("SELECT 1")).scalar_one()
+        banco = conexao.execute(text("SELECT DATABASE()" if modo_banco() == "mysql"
+                                       else "SELECT 'sqlite-local' ")).scalar_one()
+    return {"resposta": retorno, "database": banco, "tipo": modo_banco()}
 
 
 def abrir_sessao() -> Session:
@@ -92,7 +155,7 @@ def inicializar_banco(modo_demo: bool = True):
         db.commit()
 
     # Contas didáticas: somente no modo de demonstração.
-    if modo_demo:
+    if modo_demo and modo_banco() == "sqlite":
         from autenticacao import criar_hash
         exemplos = (("admin", "admin123", "admin"),
                     ("operador", "operador123", "operador"),
@@ -203,3 +266,141 @@ def ler_estado() -> dict:
         return {"motor_ligado": bool(obj.motor_ligado), "velocidade": obj.velocidade,
                 "temperatura": obj.temperatura, "sensor_ativo": bool(obj.sensor_ativo),
                 "pecas_produzidas": obj.pecas_produzidas, "ultimo_tick": obj.ultimo_tick}
+
+
+# ------------------------------------------------------------
+# Consultas exigidas no Tópico 7: SQL -> Pandas DataFrame -> Streamlit
+# ------------------------------------------------------------
+def _consultar_dataframe(sql: str, parametros: dict | None = None) -> pd.DataFrame:
+    with obter_engine().connect() as conexao:
+        return pd.read_sql(text(sql), con=conexao, params=parametros or {})
+
+
+def resumo_eventos() -> tuple[date | None, date | None]:
+    tabela = EventoProcesso.__tablename__  # nome validado, não vem de entrada do usuário
+    df = _consultar_dataframe(f"SELECT MIN(data_hora) AS inicio, MAX(data_hora) AS fim FROM `{tabela}`")
+    if df.empty or pd.isna(df.iloc[0]["inicio"]):
+        return None, None
+    return pd.Timestamp(df.iloc[0]["inicio"]).date(), pd.Timestamp(df.iloc[0]["fim"]).date()
+
+
+def opcoes_filtro_eventos() -> dict[str, list[str]]:
+    tabela = EventoProcesso.__tablename__
+    filtros = {}
+    for coluna, chave in [("equipamento", "Equipamento"), ("evento", "Evento"), ("usuario", "Usuário")]:
+        df = _consultar_dataframe(f"SELECT DISTINCT `{coluna}` AS valor FROM `{tabela}` ORDER BY `{coluna}`")
+        filtros[chave] = [str(v) for v in df["valor"].dropna().tolist()]
+    return filtros
+
+
+def consultar_eventos_dataframe(*, inicio: date | None = None, fim: date | None = None,
+                                 equipamento: str | None = None, evento: str | None = None,
+                                 usuario: str | None = None, limite: int = 10000) -> pd.DataFrame:
+    """Consulta parametrizada diretamente no servidor, inclusive filtros por período."""
+    tabela = EventoProcesso.__tablename__
+    filtros, parametros = [], {}
+    if inicio is not None:
+        filtros.append("data_hora >= :inicio")
+        parametros["inicio"] = datetime.combine(inicio, time.min)
+    if fim is not None:
+        filtros.append("data_hora < :fim_exclusivo")
+        parametros["fim_exclusivo"] = datetime.combine(fim + timedelta(days=1), time.min)
+    for nome, valor in (("equipamento", equipamento), ("evento", evento), ("usuario", usuario)):
+        if valor and valor != "Todos":
+            filtros.append(f"`{nome}` = :{nome}")
+            parametros[nome] = valor
+    where = " WHERE " + " AND ".join(filtros) if filtros else ""
+    parametros["limite"] = max(1, min(int(limite), 100000))
+    sql = (f"SELECT data_hora AS `Data/Hora`, equipamento AS `Equipamento`, "
+           f"evento AS `Evento`, usuario AS `Usuário`, nivel AS `Nível`, "
+           f"detalhes AS `Detalhes` FROM `{tabela}`{where} "
+           "ORDER BY data_hora DESC, id DESC LIMIT :limite")
+    df = _consultar_dataframe(sql, parametros)
+    if not df.empty:
+        df["Data/Hora"] = pd.to_datetime(df["Data/Hora"])
+    return df
+
+
+def consultar_medicoes_dataframe(*, inicio: date | None = None, fim: date | None = None,
+                                  limite: int = 10000) -> pd.DataFrame:
+    tabela = Medicao.__tablename__
+    filtros, params = [], {}
+    if inicio is not None:
+        filtros.append("data_hora >= :inicio")
+        params["inicio"] = datetime.combine(inicio, time.min)
+    if fim is not None:
+        filtros.append("data_hora < :fim_exclusivo")
+        params["fim_exclusivo"] = datetime.combine(fim + timedelta(days=1), time.min)
+    where = " WHERE " + " AND ".join(filtros) if filtros else ""
+    params["limite"] = max(1, min(int(limite), 100000))
+    df = _consultar_dataframe(
+        f"SELECT data_hora AS `Data/Hora`, temperatura AS `Temperatura (°C)`, "
+        f"velocidade AS `Velocidade (RPM)`, motor_ligado AS `Motor ligado`, "
+        f"sensor_ativo AS `Sensor ativo`, pecas_produzidas AS `Peças produzidas` "
+        f"FROM `{tabela}`{where} ORDER BY data_hora DESC, id DESC LIMIT :limite", params)
+    if not df.empty:
+        df["Data/Hora"] = pd.to_datetime(df["Data/Hora"])
+        df = df.sort_values("Data/Hora", kind="stable").reset_index(drop=True)
+    return df
+
+
+# ------------------------------------------------------------
+# Medicoes do Open Industry Project em tabela propria. A estrutura
+# anterior com temperatura/RPM permanece intacta para testes offline.
+# ------------------------------------------------------------
+def registrar_amostra_opc(estado: dict, intervalo_segundos: int = 5) -> bool:
+    """Persiste uma leitura validada do CLP; evita duplicar leituras frequentes.
+
+    A captura ocorre quando a tela esta aberta, nao em um servico de background.
+    Contagens baseiam-se no contador do CLP e nao em deteccoes aleatorias.
+    """
+    agora = datetime.now()
+    with abrir_sessao() as db:
+        ultima = db.scalar(select(MedicaoOPC).order_by(MedicaoOPC.data_hora.desc(), MedicaoOPC.id.desc()).limit(1))
+        if ultima and (agora - ultima.data_hora).total_seconds() < intervalo_segundos:
+            return False
+        atual = MedicaoOPC(
+            data_hora=agora, start=bool(estado["start"]),
+            motor_ligado=bool(estado["motor_ligado"]), sensor_ativo=bool(estado["sensor_ativo"]),
+            velocidade_ms=float(estado["velocidade_ms"]), quantidade=int(estado["quantidade"]),
+            limite=int(estado["limite"]),
+        )
+        if ultima is not None:
+            if not ultima.sensor_ativo and atual.sensor_ativo:
+                registrar_evento("Sensor 01", "Sensor acionado", "CLP", detalhes="Presenca detectada por OPC UA", db=db)
+            if atual.quantidade > ultima.quantidade:
+                registrar_evento(
+                    "Esteira 01", "Peças detectadas", "CLP",
+                    detalhes=f"Contador: {ultima.quantidade} -> {atual.quantidade} (+{atual.quantidade - ultima.quantidade})", db=db)
+            if (ultima.motor_ligado and not atual.motor_ligado and atual.start
+                    and atual.limite > 0 and atual.quantidade >= atual.limite):
+                registrar_evento("Esteira 01", "Meta atingida", "CLP",
+                                 detalhes=f"Esteira parada pelo CLP: {atual.quantidade}/{atual.limite} peças", db=db)
+        db.add(atual)
+        db.commit()
+    return True
+
+
+def consultar_medicoes_opc_dataframe(*, inicio: date | None = None, fim: date | None = None,
+                                       limite: int = 10000) -> pd.DataFrame:
+    """SQL -> Pandas: historico de sinais OPC UA (unidade em m/s)."""
+    tabela = MedicaoOPC.__tablename__
+    filtros, params = [], {}
+    if inicio is not None:
+        filtros.append("data_hora >= :inicio")
+        params["inicio"] = datetime.combine(inicio, time.min)
+    if fim is not None:
+        filtros.append("data_hora < :fim_exclusivo")
+        params["fim_exclusivo"] = datetime.combine(fim + timedelta(days=1), time.min)
+    where = " WHERE " + " AND ".join(filtros) if filtros else ""
+    params["limite"] = max(1, min(int(limite), 100000))
+    df = _consultar_dataframe(
+        f"SELECT data_hora AS `Data/Hora`, velocidade_ms AS `Velocidade (m/s)`, "
+        f"quantidade AS `Peças detectadas`, limite AS `Meta de produção`, "
+        f"motor_ligado AS `Motor ligado`, sensor_ativo AS `Sensor ativo`, "
+        f"start AS `Start` FROM `{tabela}`{where} "
+        "ORDER BY data_hora DESC, id DESC LIMIT :limite", params)
+    if not df.empty:
+        df["Data/Hora"] = pd.to_datetime(df["Data/Hora"])
+        df = df.sort_values("Data/Hora", kind="stable").reset_index(drop=True)
+    return df

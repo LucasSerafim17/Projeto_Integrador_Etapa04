@@ -1,4 +1,4 @@
-"""Sistema Supervisório Industrial — Projeto Integrador SENAI / Etapa 04.
+"""Sistema Supervisório Industrial — Projeto Integrador SENAI / MySQL + OPC UA + CloudWatch.
 
 Rodar a partir desta pasta:
     streamlit run app.py
@@ -9,11 +9,12 @@ from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
 
-load_dotenv(dotenv_path=Path(__file__).resolve().with_name(".env"))
+load_dotenv(dotenv_path=Path(__file__).with_name(".env"))
 
 from autenticacao import PERMISSOES, logout, tem_permissao  # noqa: E402
-from banco_dados import inicializar_banco, procurar_usuario  # noqa: E402
+from banco_dados import inicializar_banco, procurar_usuario, descricao_banco, modo_banco, PREFIXO  # noqa: E402
 from classe_gerenciador import GerenciadorLog  # noqa: E402
+from processo_opc import modo_processo  # noqa: E402
 from telas import (tela_banco_dados, tela_cadastro_usuarios, tela_graficos,
                    tela_login, tela_monitoramento, tela_processo)  # noqa: E402
 
@@ -21,15 +22,15 @@ from telas import (tela_banco_dados, tela_cadastro_usuarios, tela_graficos,
 st.set_page_config(page_title="Supervisório Industrial | SENAI", page_icon="🏭",
                    layout="wide", initial_sidebar_state="expanded")
 
-ARQUIVO_LOG = str(Path(__file__).resolve().with_name("sistema.log"))
-MODO_DEMO = os.getenv("APP_MODO_DEMO", "1") == "1"
+ARQUIVO_LOG = "sistema.log"
+MODO_DEMO = os.getenv("APP_MODO_DEMO", "0") == "1" and modo_banco() == "sqlite"
 
 log = GerenciadorLog(ARQUIVO_LOG)
 try:
     inicializar_banco(modo_demo=MODO_DEMO)
 except Exception as erro:
     st.error("Falha ao preparar o banco de dados. Verifique o DATABASE_URL e as tabelas.")
-    st.code(f"{type(erro).__name__}: {erro}")
+    st.caption(f"Erro técnico: {type(erro).__name__}. Execute python testar_mysql.py e confira o arquivo .env.")
     st.stop()
 
 for chave, valor in {"logado": False, "usuario": None, "perfil": None}.items():
@@ -53,6 +54,9 @@ if usuario_atual["perfil"] != st.session_state.perfil:
 
 st.sidebar.title("🏭 Supervisório Industrial")
 st.sidebar.caption("Projeto Integrador — SENAI")
+st.sidebar.caption(f"Banco: {descricao_banco()}")
+st.sidebar.caption(f"Tabelas: {PREFIXO}*")
+st.sidebar.caption(f"Processo: {'OPC UA' if modo_processo() == 'opc' else 'Simulação offline'}")
 st.sidebar.write(f"👤 **{st.session_state.usuario}**")
 st.sidebar.write(f"Perfil: **{st.session_state.perfil}**")
 if MODO_DEMO:
@@ -85,4 +89,4 @@ elif tela_atual == "Monitoramento de Segurança":
     tela_monitoramento(log, ARQUIVO_LOG)
 
 st.divider()
-st.caption("SENAI | Sistema Supervisório Industrial — Etapa 04 — Projeto Integrador")
+st.caption("SENAI | Supervisório Industrial — MySQL + OPC UA + CloudWatch")

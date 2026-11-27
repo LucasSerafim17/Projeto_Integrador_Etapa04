@@ -9,9 +9,14 @@ import streamlit as st
 
 from autenticacao import autenticar, criar_hash, tem_permissao
 from banco_dados import (cadastrar_usuario, editar_usuario, ler_estado,
-                         listar_eventos, listar_medicoes, listar_usuarios)
-from classe_gerenciador import cloudwatch_ativo, ler_logs_cloudwatch, ler_logs_local
+                         listar_medicoes, listar_usuarios, consultar_eventos_dataframe,
+                         consultar_medicoes_dataframe, resumo_eventos, opcoes_filtro_eventos,
+                         descricao_banco, registrar_evento, registrar_amostra_opc,
+                         consultar_medicoes_opc_dataframe)
+from classe_gerenciador import ler_logs_cloudwatch, ler_logs_local
 from simulador import atualizar_simulacao, executar_comando
+from processo_opc import (modo_processo, ler_variaveis, executar_comando_opc,
+                          diagnosticar, configuracao_opc)
 
 
 # ==============================================================
@@ -42,10 +47,16 @@ def tela_login(log, modo_demo: bool):
 # ==============================================================
 # TELA 02 — PROCESSOS
 # ==============================================================
-def _desenho_esteira(estado: dict):
-    ligado = bool(estado["motor_ligado"] and estado["velocidade"] > 0)
+def _desenho_esteira(estado: dict, *, origem: str = "simulado"):
+    """Desenho ilustrativo. O estado/sensor vem do OPC UA quando origem=opc."""
+    velocidade_lida = float(estado["velocidade"])
+    ligado = bool(estado["motor_ligado"] and velocidade_lida > 0)
     ativo = "ligado" if ligado else "parado"
-    velocidade = max(0.4, 2.5 - estado["velocidade"] / 1100) if ligado else 0
+    velocidade = (max(0.4, 2.5 - velocidade_lida / 5.0) if origem == "opc"
+                  else max(0.4, 2.5 - velocidade_lida / 1100)) if ligado else 0
+    unidade = "m/s" if origem == "opc" else "RPM"
+    valor_velocidade = f"{velocidade_lida:.2f}" if origem == "opc" else str(int(velocidade_lida))
+    titulo = "OPEN INDUSTRY PROJECT — SINAIS OPC UA" if origem == "opc" else "CÉLULA DE TRANSPORTE — DEMONSTRAÇÃO"
     sensor_cor = "#efb934" if estado["sensor_ativo"] else "#64748b"
     estado_texto = "EM OPERAÇÃO" if ligado else "PARADA"
     html = f"""
@@ -76,7 +87,7 @@ def _desenho_esteira(estado: dict):
       @keyframes peca {{0% {{left:-50px}} 100% {{left:calc(100% + 5px)}}}}
     </style>
     <div class="planta" aria-label="Representação ilustrativa da esteira e do motor">
-      <div class="cab"><strong>CÉLULA DE TRANSPORTE — DEMONSTRAÇÃO</strong>
+      <div class="cab"><strong>{titulo}</strong>
         <span class="status">{estado_texto}</span></div>
       <div class="linha">
         <div class="motor">⚙<div>MOTOR 01</div></div>
@@ -84,7 +95,7 @@ def _desenho_esteira(estado: dict):
         <div class="sensor">SENSOR 01<div class="ponto"></div></div>
       </div>
       <div class="rodape"><span>Motor: {'LIGADO' if estado['motor_ligado'] else 'DESLIGADO'}</span>
-      <span>Velocidade: {estado['velocidade']} RPM</span>
+      <span>Velocidade: {valor_velocidade} {unidade}</span>
       <span>Peças: {estado['pecas_produzidas']}</span></div>
     </div>
     """
@@ -108,17 +119,17 @@ def monitorar_processo():
     else:
         st.success("Processo operando no modo de demonstração.")
 
-    dados = pd.DataFrame(listar_medicoes(30))
+    dados = consultar_medicoes_dataframe(limite=30)
     if not dados.empty:
         st.subheader("Histórico recente de temperatura")
         st.line_chart(dados, x="Data/Hora", y="Temperatura (°C)")
 
 
-def tela_processo(log):
+def tela_processo_simulado(log):
     st.title("⚙️ Controle do Processo")
     st.caption("Simulação local de uma célula de transporte de peças | Atualização automática a cada 3 segundos")
-    st.warning("**Modo simulado:** motor, temperatura e sensor não estão ligados ao CLP. "
-               "A integração OPC UA será acrescentada na Etapa 06, após configurar os endereços das variáveis.")
+    st.warning("**Modo simulado opcional:** motor, temperatura e sensor são gerados em Python, "
+               "sem CLP. Para usar o Open Industry Project, configure PROCESSO_MODO=opc no .env.")
     atual = ler_estado()
     st.subheader("Motor 01 — comandos de operação")
     c1, c2, c3 = st.columns(3)
@@ -151,43 +162,187 @@ def tela_processo(log):
     monitorar_processo()
 
 
+@st.fragment(run_every="1s")
+def monitorar_processo_opc():
+    """Leitura real a cada 1 s; amostragem MySQL a cada N segundos."""
+    try:
+        estado = ler_variaveis()
+    except Exception as erro:
+        st.error(f"CLP OPC UA indisponível: {erro}")
+        st.caption("Dados reais não foram recebidos. Nenhum valor fictício será exibido.")
+        return
+
+    a, b, c, d = st.columns(4)
+    a.metric("Esteira", "Ligada" if estado["motor_ligado"] else "Desligada")
+    b.metric("Sensor", "Caixa detectada" if estado["sensor_ativo"] else "Livre")
+    c.metric("Velocidade", f'{estado["velocidade_ms"]:.2f} m/s')
+    d.metric("Peças detectadas", estado["quantidade"])
+    st.metric("Meta de produção", estado["limite"])
+
+    if estado["limite"] > 0:
+        progresso = min(1.0, max(0.0, estado["quantidade"] / estado["limite"]))
+        st.progress(progresso, text=f'{estado["quantidade"]} / {estado["limite"]} peças')
+        if estado["quantidade"] >= estado["limite"]:
+            if estado["motor_ligado"]:
+                st.warning("Meta atingida, mas o motor ainda está ligado. Verifique a lógica do CLP.")
+            else:
+                st.success("Meta atingida; esteira parada pelo CLP.")
+        elif estado["motor_ligado"]:
+            st.info("Produção em andamento.")
+        else:
+            st.info("Esteira parada. Use Ligar para iniciar/rearmar.")
+    else:
+        st.error("Limite de produção inválido no CLP.")
+
+    _desenho_esteira({"motor_ligado": estado["motor_ligado"],
+                     "velocidade": estado["velocidade_ms"],
+                     "sensor_ativo": estado["sensor_ativo"],
+                     "pecas_produzidas": estado["quantidade"]}, origem="opc")
+    st.caption("Sinais lidos do CLP por OPC UA • Atualização de tela a cada 1 segundo. "
+               "A animação é ilustrativa e segue os estados recebidos.")
+
+    try:
+        intervalo = max(1, int(os.getenv("OPC_HISTORICO_INTERVALO", "5")))
+        registrar_amostra_opc(estado, intervalo_segundos=intervalo)
+    except Exception as erro:
+        st.warning(f"Leitura OPC UA concluída, porém não foi possível armazenar histórico no MySQL: {erro}")
+
+    with st.expander("Estado das tags (somente leitura)"):
+        st.write({"Start": estado["start"], "Reset": estado["reset"],
+                  "Motor": estado["motor_ligado"], "Sensor": estado["sensor_ativo"]})
+
+
+def _executar_acao_opc(log, acao: str, valor=None):
+    """Mostra resultado real: comando só recebe sucesso após confirmação do CLP."""
+    try:
+        evento, detalhes, equipamento = executar_comando_opc(acao, valor)
+    except Exception as erro:
+        log.registrar("WARNING", f"Comando OPC UA recusado ({acao}): {erro}", st.session_state.usuario)
+        st.session_state["opc_feedback"] = ("error", f"Comando não confirmado: {erro}")
+    else:
+        falha_banco = None
+        try:
+            registrar_evento(equipamento, evento, st.session_state.usuario, detalhes=detalhes)
+        except Exception as erro:
+            falha_banco = f"{type(erro).__name__}: {erro}"
+        log.registrar("INFO", f"{evento} — {detalhes}", st.session_state.usuario)
+        if falha_banco:
+            st.session_state["opc_feedback"] = (
+                "warning", f"Comando confirmado no CLP, mas o histórico não foi salvo: {falha_banco}")
+        else:
+            st.session_state["opc_feedback"] = ("success", detalhes)
+    st.rerun()
+
+
+def tela_processo_opc(log):
+    """Tela de processo integrada com o projeto principal e com o PLC real."""
+    cfg = configuracao_opc()
+    st.title("🏭 Supervisório — Esteira")
+    st.caption(f'Open Industry Project | {cfg["url"]} | {cfg["programa"]}')
+    aviso = st.session_state.pop("opc_feedback", None)
+    if aviso:
+        tipo, mensagem = aviso
+        getattr(st, tipo)(mensagem)
+
+    # Estado real no carregamento da tela; não esconder erro com valores simulados.
+    try:
+        atual = ler_variaveis()
+    except Exception as erro:
+        atual = None
+        st.error(f"Não foi possível estabelecer comunicação OPC UA: {erro}")
+        st.info("Confirme que o Open Industry Project está em execução, OPC UA ativo "
+                "e os NodeIds/endpoint configurados no .env estão corretos.")
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        if st.button("▶️ Ligar esteira", use_container_width=True, disabled=atual is None):
+            _executar_acao_opc(log, "ligar")
+    with c2:
+        if st.button("⏹️ Desligar esteira", use_container_width=True, disabled=atual is None):
+            _executar_acao_opc(log, "desligar")
+    with c3:
+        if st.button("🔄 Zerar contador", use_container_width=True, disabled=atual is None):
+            _executar_acao_opc(log, "zerar")
+
+    st.divider()
+    st.subheader("Configuração de produção")
+    c4, c5 = st.columns(2)
+    with c4:
+        with st.form("opc_form_limite"):
+            limite_atual = max(1, min(32767, int(atual["limite"]))) if atual else 10
+            limite = st.number_input("Limite de peças", min_value=1, max_value=32767,
+                                     value=limite_atual, step=1)
+            aplicar = st.form_submit_button("Aplicar limite", disabled=atual is None)
+        if aplicar:
+            _executar_acao_opc(log, "limite", int(limite))
+    with c5:
+        with st.form("opc_form_velocidade"):
+            maximo = float(os.getenv("OPC_VELOCIDADE_MAX_MS", "10"))
+            velocidade_atual = max(0.0, min(maximo, float(atual["velocidade_ms"]))) if atual else 0.5
+            velocidade = st.number_input("Velocidade (m/s)", min_value=0.0,
+                                         max_value=maximo, value=velocidade_atual,
+                                         step=0.1, format="%.2f")
+            aplicar_vel = st.form_submit_button("Aplicar velocidade", disabled=atual is None)
+        if aplicar_vel:
+            _executar_acao_opc(log, "velocidade", float(velocidade))
+
+    st.divider()
+    st.subheader("Monitoramento do processo")
+    monitorar_processo_opc()
+
+    with st.expander("Diagnóstico OPC UA"):
+        st.caption("Consulta de tags em somente leitura. "
+                   "O código PLC fornecido declara PROGRAM Main; o app anterior utiliza Program1.")
+        if st.button("Verificar acesso às tags"):
+            try:
+                st.dataframe(pd.DataFrame(diagnosticar()), use_container_width=True, hide_index=True)
+            except Exception as erro:
+                st.error(f"Falha no diagnóstico: {erro}")
+
+
+def tela_processo(log):
+    """Mesma entrada esperada por app.py, com OPC UA como modo padrão."""
+    if modo_processo() == "opc":
+        tela_processo_opc(log)
+    else:
+        tela_processo_simulado(log)
+
+
 # ==============================================================
 # TELA 03 — BANCO DE DADOS
 # ==============================================================
 def tela_banco_dados():
     st.title("🗃️ Acesso ao Banco de Dados")
-    st.caption("Eventos operacionais armazenados no banco de dados configurado")
-    registros = pd.DataFrame(listar_eventos())
-    if registros.empty:
-        st.info("Nenhum evento registrado. Execute comandos na tela de Processos para gerar registros.")
+    st.caption(f"Consulta SQL executada no servidor | {descricao_banco()} | pd.read_sql → st.dataframe")
+    minimo, maximo = resumo_eventos()
+    if minimo is None:
+        st.info("Nenhum evento encontrado. Execute comandos na tela Processos para gerar o histórico.")
         return
-
-    registro_min, registro_max = registros["Data/Hora"].min().date(), registros["Data/Hora"].max().date()
+    filtros = opcoes_filtro_eventos()
     col1, col2 = st.columns(2)
     with col1:
-        periodo = st.date_input("Período", value=(registro_min, registro_max),
-                                min_value=registro_min, max_value=registro_max)
+        periodo = st.date_input("Período", value=(minimo, maximo),
+                                min_value=minimo, max_value=maximo)
     with col2:
-        equipamento = st.selectbox("Equipamento", ["Todos"] + sorted(registros["Equipamento"].unique().tolist()))
-    f1, f2 = st.columns(2)
-    with f1:
-        evento = st.selectbox("Tipo de evento", ["Todos"] + sorted(registros["Evento"].unique().tolist()))
-    with f2:
-        usuario = st.selectbox("Usuário", ["Todos"] + sorted(registros["Usuário"].unique().tolist()))
-
-    if isinstance(periodo, (list, tuple)) and len(periodo) == 2:
-        inicio, fim = periodo
-        registros = registros[registros["Data/Hora"].dt.date.between(inicio, fim)]
-    if equipamento != "Todos":
-        registros = registros[registros["Equipamento"] == equipamento]
-    if evento != "Todos":
-        registros = registros[registros["Evento"] == evento]
-    if usuario != "Todos":
-        registros = registros[registros["Usuário"] == usuario]
-
-    st.metric("Eventos encontrados", len(registros))
+        equipamento = st.selectbox("Equipamento", ["Todos"] + filtros["Equipamento"])
+    col3, col4 = st.columns(2)
+    with col3:
+        evento = st.selectbox("Tipo de evento", ["Todos"] + filtros["Evento"])
+    with col4:
+        usuario = st.selectbox("Usuário", ["Todos"] + filtros["Usuário"])
+    limite = st.number_input("Limite máximo de linhas", 100, 100000, 10000, step=1000)
+    inicio, fim = (periodo if len(periodo) == 2 else (None, None)) if isinstance(periodo, (tuple, list)) else (periodo, periodo)
+    if isinstance(periodo, (tuple, list)) and len(periodo) != 2:
+        st.info("Selecione também a data final para aplicar o filtro por período.")
+        return
+    registros = consultar_eventos_dataframe(inicio=inicio, fim=fim, equipamento=equipamento,
+                                           evento=evento, usuario=usuario, limite=int(limite))
+    st.metric("Eventos encontrados (até o limite selecionado)", len(registros))
+    if len(registros) == limite:
+        st.warning("A consulta atingiu o limite selecionado. Aumente o limite ou restrinja os filtros.")
     st.dataframe(registros, use_container_width=True, hide_index=True)
-    st.download_button("Baixar CSV dos eventos", data=registros.to_csv(index=False).encode("utf-8-sig"),
+    st.download_button("Baixar CSV dos eventos filtrados",
+                       data=registros.to_csv(index=False).encode("utf-8-sig"),
                        file_name="eventos_processo.csv", mime="text/csv")
 
 
@@ -196,31 +351,57 @@ def tela_banco_dados():
 # ==============================================================
 def tela_graficos():
     st.title("📈 Gráficos e Indicadores")
-    st.caption("Análise dos dados históricos de operação")
-    medidas = pd.DataFrame(listar_medicoes())
-    eventos = pd.DataFrame(listar_eventos())
-    if medidas.empty:
-        st.info("Ainda não há medições. Abra a tela de Processos para iniciar a aquisição demonstrativa.")
+    modo = modo_processo()
+    origem = "Open Industry Project — OPC UA" if modo == "opc" else "Simulação Python (offline)"
+    st.caption(f"Histórico no banco de dados | {descricao_banco()} | Origem: {origem}")
+    col1, col2 = st.columns(2)
+    with col1:
+        inicio = st.date_input("Dados a partir de", value=datetime.now().date() - timedelta(days=30), key="graf_ini")
+    with col2:
+        fim = st.date_input("Até", value=datetime.now().date(), key="graf_fim")
+    if inicio > fim:
+        st.warning("A data inicial não pode ser posterior à data final.")
         return
 
-    st.subheader("Indicadores")
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Medições registradas", len(medidas))
-    c2.metric("Temperatura média", f"{medidas['Temperatura (°C)'].mean():.1f} °C")
-    c3.metric("Última contagem de peças", int(medidas["Peças produzidas"].iloc[-1]))
-
-    st.subheader("Evolução do processo")
-    metrica = st.selectbox("Selecione a variável", ["Temperatura (°C)", "Velocidade (RPM)", "Peças produzidas"])
-    st.line_chart(medidas, x="Data/Hora", y=metrica)
+    eventos = consultar_eventos_dataframe(inicio=inicio, fim=fim)
+    if modo == "opc":
+        medidas = consultar_medicoes_opc_dataframe(inicio=inicio, fim=fim)
+        if medidas.empty:
+            st.info("Ainda não há leituras OPC UA gravadas nesse período. "
+                    "Abra a tela Processos com o CLP conectado para coletar dados reais.")
+        else:
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Medições OPC UA", len(medidas))
+            c2.metric("Velocidade média", f'{medidas["Velocidade (m/s)"].mean():.2f} m/s')
+            c3.metric("Última contagem", int(medidas["Peças detectadas"].iloc[-1]))
+            st.subheader("Evolução da esteira")
+            metrica = st.selectbox("Variável do CLP", ["Velocidade (m/s)",
+                            "Peças detectadas", "Meta de produção"])
+            st.line_chart(medidas, x="Data/Hora", y=metrica)
+            with st.expander("Tabela de medições OPC UA"):
+                st.dataframe(medidas, use_container_width=True, hide_index=True)
+        st.caption("Valores do CLP; velocidade em m/s. Não há sensor de temperatura nas tags OPC UA fornecidas.")
+    else:
+        medidas = consultar_medicoes_dataframe(inicio=inicio, fim=fim)
+        if medidas.empty:
+            st.info("Ainda não há medições simuladas no período. Abra Processos para gerar leituras locais.")
+        else:
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Medições simuladas", len(medidas))
+            c2.metric("Temperatura média", f'{medidas["Temperatura (°C)"].mean():.1f} °C')
+            c3.metric("Última contagem de peças", int(medidas["Peças produzidas"].iloc[-1]))
+            st.subheader("Evolução do processo demonstrativo")
+            metrica = st.selectbox("Variável simulada", ["Temperatura (°C)", "Velocidade (RPM)",
+                                                  "Peças produzidas"])
+            st.line_chart(medidas, x="Data/Hora", y=metrica)
+        st.caption("Dados gerados pelo simulador Python, sem conexão com OPC UA.")
 
     st.subheader("Eventos registrados por tipo")
     if eventos.empty:
-        st.info("Ainda não há eventos operacionais.")
+        st.info("Ainda não há eventos operacionais no período.")
     else:
         contagem = eventos.groupby("Evento").size().reset_index(name="Quantidade")
         st.bar_chart(contagem, x="Evento", y="Quantidade")
-    st.caption("Os indicadores usam registros históricos reais do banco de dados. "
-               "A origem das medições nesta versão é simulada.")
 
 
 # ==============================================================
@@ -288,11 +469,8 @@ def tela_monitoramento(log, arquivo):
         st.stop()
 
     fontes = ["Arquivo de logs local"]
-    if cloudwatch_ativo():
+    if os.getenv("CLOUDWATCH_ATIVO", "0") == "1":
         fontes.append("AWS CloudWatch")
-        st.caption("Envio ao CloudWatch habilitado. A entrega depende das credenciais e da AWS.")
-    else:
-        st.warning("CloudWatch desabilitado. Defina CLOUDWATCH_ATIVO=1 no .env e reinicie o aplicativo.")
     fonte = st.selectbox("Origem dos logs", fontes)
     try:
         logs = ler_logs_cloudwatch() if fonte == "AWS CloudWatch" else ler_logs_local(arquivo)

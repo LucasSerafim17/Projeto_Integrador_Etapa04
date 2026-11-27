@@ -1,113 +1,154 @@
-# Projeto Integrador — Etapa 04 — Sistema Supervisório Industrial
+# Projeto Integrador SENAI — Supervisório Industrial — MySQL + OPC UA + CloudWatch
 
-Aplicação **Streamlit** com as **seis telas** exigidas no enunciado do SENAI, baseada nos quatro códigos de aula enviados (`app.py`, `autenticacao.py`, `classe_gerenciador.py`, `telas.py`).
+**Versão completa das seis telas, baseada nos códigos de aula**, agora preparada para o **banco MySQL compartilhado `senai`**. Preserva autenticação com bcrypt, permissões, dashboards e CloudWatch da versão anterior. A aba **Processos agora usa por padrão o CLP via OPC UA** do Open Industry Project; a simulação Python continua disponível somente se selecionada explicitamente.
 
-## O que funciona nesta versão
+## Novidades da integração
 
-1. **Login:** autenticação `bcrypt` e autorização por perfil.
-2. **Processos:** motor simulado, comandos de ligar/desligar, RPM, esteira em HTML/CSS, sensor, contador, temperatura atualizada automaticamente a cada 3 s.
-3. **Banco de Dados:** consulta de eventos operacionais persistidos, filtros e exportação CSV.
-4. **Gráficos:** histórico de temperatura, velocidade, contagem e quantidade de eventos.
-5. **Cadastro de Usuários:** criação, alteração, ativação/desativação e troca de senha, apenas para administradores.
-6. **Monitoramento de Segurança:** logs com níveis `INFO`, `WARNING`, `ERROR` e `CRITICAL`, identificação de tentativas de login inválidas; CloudWatch disponível se configurado.
+- Conexão MySQL do SENAI (`10.189.87.231:3306`, database `senai`) por `.env`, sem senha embutida no código.
+- Tabelas próprias prefixadas `pi_lserafim_` para não interferir com outros grupos.
+- Tela Banco de Dados com **consultas SQL parametrizadas, `pd.read_sql()`**, `st.dataframe()` e filtros por **período, equipamento, evento e usuário** executados no banco.
+- Gráficos consultando medições e eventos históricos diretamente no banco com Pandas.
+- Login, cadastro e perfis armazenados no mesmo MySQL (hashes bcrypt).
+- Scripts separados para **testar a conexão sem escrever**, **criar as tabelas** e **consultar no Workbench**.
+- CloudWatch preservado: grupo `/PI/ciberseguranca` e fluxo `streamlit-login`.
+- Novo `processo_opc.py` integrado ao `Classe_OPC.py` fornecido, com confirmação de comandos, leitura das sete tags e diagnóstico.
+- Nova tabela `medicoes_opc` para velocidade em **m/s**, contador e meta reais, independente da antiga tabela em RPM/temperatura.
+- Leitura de tela a cada 1 segundo e amostragem persistida por padrão a cada 5 segundos (somente enquanto a aba Processos está aberta).
 
-## Instalação (Windows CMD ou PowerShell)
+## Instalação no Windows
 
-Extraia o ZIP e entre na pasta que contém `app.py`:
+1. Extraia a pasta e entre nela com CMD/PowerShell.
+2. Crie/ative o ambiente virtual e instale as bibliotecas:
 
 ```bat
-cd Projeto_Integrador_Etapa04
 py -m venv .venv
 .venv\Scripts\activate
 python -m pip install -r requirements.txt
-REM Se você já tem .env com credenciais AWS, NÃO use o comando de cópia abaixo.
-REM Use-o somente na primeira instalação, quando .env ainda não existe:
-if not exist .env copy .env.example .env
-streamlit run app.py
 ```
 
-Caso `py` não esteja disponível, use `python -m venv .venv`.
-
-A aplicação abrirá em `http://localhost:8501`.
-
-**Contas de teste no modo demonstração (APP_MODO_DEMO=1):**
-
-| Usuário | Senha | Acesso |
-|---|---|---|
-| `admin` | `admin123` | Todas as telas |
-| `operador` | `operador123` | Processos, Gráficos |
-| `engenheiro` | `engenheiro123` | Todas exceto Cadastro |
-
-**Importante:** as contas são somente para estudo e devem ser removidas/desabilitadas antes de publicar o projeto. O aplicativo as gera quando o modo demo está ativo e o usuário ainda não existe. Desativar o modo demo não remove usuários já criados; remova-os ou mude as senhas no cadastro.
-
-## Banco de dados
-
-- **Teste imediato:** por padrão, os dados são persistidos no arquivo SQLite `dados_supervisorio.db`, criado automaticamente na pasta do projeto. Essa opção substitui **temporariamente** o MySQL para simplificar os testes.
-- **Requisito final:** configurar **MySQL**, como definido no enunciado. Crie o banco de dados `supervisorio` no MySQL e uma conta com permissões adequadas. Edite `DATABASE_URL` no arquivo `.env`, por exemplo: `mysql+pymysql://usuario:senha@127.0.0.1:3306/supervisorio`. As tabelas serão criadas na primeira inicialização. Para senhas com caracteres especiais na URL, aplique codificação de URL. Se iniciar um banco vazio com `APP_MODO_DEMO=0`, defina temporariamente `ADMIN_INICIAL_USUARIO` e `ADMIN_INICIAL_SENHA` (pelo menos 12 caracteres) no `.env` para criar o primeiro administrador; depois retire essas variáveis do `.env`.
-- Nenhuma senha do banco deve ser enviada ao GitHub; `.env` está no `.gitignore`.
-
-## Logs / CloudWatch — configuração da Aula 03
-
-O aplicativo já registra eventos em `sistema.log` e envia também ao AWS CloudWatch quando `CLOUDWATCH_ATIVO=1`.
-A configuração do projeto foi atualizada para os recursos **já criados no CloudWatch**:
+3. Configure o arquivo **`.env` na mesma pasta do `app.py`**. Se já existir um `.env` com chaves AWS, **NÃO sobrescreva**. Utilize `.env.example` apenas como referência e adicione as variáveis `DB_*`.
 
 ```ini
-CLOUDWATCH_ATIVO=1
-AWS_REGION=us-east-1
-CLOUDWATCH_LOG_GROUP=/PI/ciberseguranca
-CLOUDWATCH_LOG_STREAM=streamlit-login
+DB_MODE=mysql
+DB_HOST=10.189.87.231
+DB_PORT=3306
+DB_NAME=senai
+DB_USER=mysql
+DB_PASSWORD=COLE_AQUI_A_SENHA_DO_PROFESSOR
+DB_TABLE_PREFIX=pi_lserafim_
+APP_MODO_DEMO=0
 ```
 
-**Se você já criou o `.env` com as credenciais AWS, mantenha esse arquivo e acrescente/substitua somente essas quatro variáveis.** O ZIP inclui um `.env` configurado, sem chaves AWS. Preencha com novas credenciais temporárias (nomes em maiúsculas). Se já utiliza MySQL, preserve seu DATABASE_URL. O programa usa `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` e, quando temporárias, `AWS_SESSION_TOKEN` conforme a Aula 03. Confirme `AWS_REGION` da conta onde o grupo foi criado; se estiver em outra região, ajuste.
-
-O usuário/role AWS precisa conseguir executar `logs:PutLogEvents` e `logs:FilterLogEvents` nesse grupo e fluxo. Como você já os criou, a aplicação não precisa da permissão de criação de grupos/fluxos. Para comprovar a conexão, execute:
+4. Teste a conexão (sem criar/alterar nada):
 
 ```bat
-python testar_cloudwatch.py
+python testar_mysql.py
 ```
 
-O teste usa GerenciadorLog.registrar(), exatamente o mesmo método do login. Ele retorna código de saída 1 quando o envio está desativado ou falha; erros aparecem no terminal e em sistema.log. Depois execute `python -m streamlit run app.py`, faça uma tentativa de login e, na tela **Monitoramento de Segurança**, escolha **AWS CloudWatch** como fonte. O sistema consulta somente o fluxo `streamlit-login`. Se a AWS estiver indisponível, os registros continuam no arquivo local; o envio não deve ser considerado confirmado sem verificar a AWS. **Não foi possível validar a conexão com sua conta AWS nesta entrega. O carregamento do .env usa o caminho da pasta do aplicativo; variáveis já definidas no ambiente têm precedência. Reinicie o Streamlit após alterações.**
+5. Para criar o primeiro administrador, defina temporariamente no `.env` os parâmetros `ADMIN_INICIAL_USUARIO` e `ADMIN_INICIAL_SENHA` (mínimo de 12 caracteres), execute:
 
-## Limites desta entrega
+```bat
+python inicializar_mysql.py
+```
 
-- O motor, o sensor e a temperatura são **simulados em Python**, não estão conectados a um CLP. A integração **OPC UA + Open Industry Project** está reservada para a Etapa 06, após obtermos os `NodeIds` corretos do simulador da aula.
-- A esteira em HTML/CSS é **ilustrativa**, e sua animação depende do estado simulado do processo.
-- A publicação na **AWS EC2** da Aula 05 é opcional e **não está configurada** neste ZIP.
-- O exemplo de Aula 06 usa PostgreSQL no RDS; este projeto utiliza SQLite no modo demonstração e aceita MySQL na configuração final, conforme o enunciado.
-- Não deixe a aplicação de demonstração exposta publicamente. Para um ambiente real são necessários HTTPS, segurança de sessão, configurações de rede e proteção adicional contra ataques.
+   Depois remova essas duas linhas do `.env`.
 
-## Organização
+6. Rode a aplicação:
+
+```bat
+python testar_opc.py
+python -m streamlit run app.py
+```
+
+Abra `http://localhost:8501` e faça login com o usuário inicial criado no passo anterior. Antes do teste OPC, abra o **Open Industry Project**, ative seu servidor OPC UA e confirme a execução do programa do CLP. Veja `INTEGRACAO_OPC_UA.md` para configurar as tags.
+
+### Acesso ao servidor do SENAI
+
+A conexão usa endereço **privado**; o computador normalmente deve estar na rede da instituição ou numa VPN autorizada. O arquivo do professor explica como testar no MySQL Workbench. Este pacote não contém a senha. **Nunca publique o `.env`.**
+
+### Sobre o SQLite anterior
+
+MySQL passou a ser o **modo padrão**. Para trabalhar offline provisoriamente, configure `DB_MODE=sqlite`, e opcionalmente `DATABASE_URL=sqlite:///./dados_supervisorio.db`. O modo offline **não satisfaz** o requisito do professor de usar MySQL. Com `DB_MODE=mysql`, uma linha `DATABASE_URL=sqlite...` deixada no `.env` é ignorada. Contas demonstrativas só são criadas no modo SQLite com `APP_MODO_DEMO=1`, nunca no MySQL compartilhado.
+
+## Organização dos arquivos
 
 ```text
-Projeto_Integrador_Etapa04/
-├── app.py                  # Inicialização e navegação
-├── autenticacao.py         # bcrypt, sessão e permissões
-├── telas.py                # As seis telas
-├── classe_gerenciador.py   # Logs locais / CloudWatch opcional
-├── banco_dados.py          # Modelos SQLAlchemy: SQLite ou MySQL
-├── simulador.py            # Motor / sensor / temperatura (demonstração)
+Projeto_Integrador_MySQL_SENAI/
+├── app.py                  # Aplicativo e navegação das 6 telas
+├── telas.py                # Telas, consultas Pandas e gráficos
+├── banco_dados.py          # SQLAlchemy, MySQL, tabelas e queries parametrizadas
+├── autenticacao.py         # Login, bcrypt e permissões
+├── classe_gerenciador.py   # Log local + AWS CloudWatch
+├── simulador.py            # Simulação Python opcional para uso offline
+├── processo_opc.py         # Adaptador OPC UA, comandos confirmados, leitura
+├── Classe_OPC.py           # Classe OPC UA fornecida pelo grupo (python-opcua)
+├── testar_opc.py           # Diagnóstico de conexão apenas por leitura
+├── INTEGRACAO_OPC_UA.md   # Guia do CLP, tags, integração e histórico
+├── plc/Main.st             # Código Structured Text fornecido
+├── testar_mysql.py         # SELECT 1 e pd.read_sql sem escritas
+├── inicializar_mysql.py    # Cria somente as tabelas prefixadas do grupo
+├── testar_cloudwatch.py    # Teste separado da integração AWS existente
 ├── requirements.txt
-├── .env.example
+├── .env.example             # Configuração de exemplo SEM senhas reais
 ├── .gitignore
+├── INTEGRACAO_MYSQL.md     # Guia detalhado de conexão/validação
+├── sql/
+│   └── schema_senai.sql    # SQL opcional para MySQL Workbench
 └── tests/
-    └── test_cloudwatch.py
+    ├── test_dados.py
+    ├── test_consultas_sql.py
+    └── test_cloudwatch_config.py
 ```
 
-## Sequência para apresentar em sala
+## Funcionalidades por tela
 
-1. Entrar como `admin` e demonstrar as seis telas.
-2. Iniciar o motor, alterar a velocidade, observar temperatura e contador.
-3. Consultar os comandos registrados em **Banco de Dados**.
-4. Analisar **Gráficos** com os dados persistidos.
-5. Cadastrar um usuário, desativá-lo ou alterar seu perfil.
-6. Sair, executar tentativas de login inválidas e entrar novamente para observar **Monitoramento de Segurança**.
-7. Entrar como `operador` e demonstrar a restrição de navegação.
+| Tela | O que faz |
+|---|---|
+| Login | Verifica hashes bcrypt no MySQL; envia logs de autenticação ao CloudWatch quando ativado |
+| Processos | Comandos reais do CLP OPC UA, sete tags, animação, leitura de estado e salvamento em MySQL |
+| Banco de Dados | Consulta diretamente MySQL com `pd.read_sql()` e aplica 4 filtros SQL; CSV |
+| Gráficos | Lê dados OPC UA em m/s e peças ou, em modo offline, dados simulados separados |
+| Cadastro de Usuários | Cria/edita/desativa contas e perfis no MySQL; exclusivo de admin |
+| Monitoramento de Segurança | Lê `sistema.log` ou AWS CloudWatch e analisa tentativas de login |
 
-## Teste automático parcial
+## Observações importantes
+
+- **OPC UA integrado no código.** A conexão com o Open Industry Project depende de servidor ativo, NodeIds corretos e teste na sua máquina. Não foi possível validar em um CLP real neste ambiente. A simulação Python permanece apenas em `PROCESSO_MODO=simulado`.
+- O aplicativo não cria databases nem elimina tabelas, mas cria tabelas do prefixo indicado na primeira execução (se tiver permissão de CREATE).
+- Não houve possibilidade de conexão real ao MySQL do SENAI ou à sua conta AWS neste ambiente. O código e as consultas são testados offline com SQLite; valide a ligação e a leitura/escrita na rede do SENAI.
+- O servidor MySQL e sua conta são compartilhados; use dados acadêmicos fictícios, não informações pessoais sensíveis reais.
+- Para implantação na internet, a autenticação didática exige controles adicionais: HTTPS, armazenamento seguro de sessões, revisão de permissões e segurança de rede.
+
+## Documentação e testes
+
+Leia primeiro `INTEGRACAO_MYSQL.md` para instruções do servidor, `.env`, Workbench e roteiro de validação com o professor.
 
 ```bat
-python -m pip install pytest
 python -m pytest -q
 ```
 
-Os testes incluídos simulam a API AWS para verificar envio, desativação, rejeição e falhas do gerenciador. Execute também `python -m unittest discover -s tests -v`. Não validam a AWS real nem a interface completa.
+Os testes locais não usam credenciais verdadeiras nem executam consultas no servidor da escola.
+
+## Integração da esteira no Open Industry Project
+
+A tela `Processos` conecta ao endereço `opc.tcp://127.0.0.1:4843` e lê/escreve
+`Start`, `Sensor`, `Motor`, `Velocidade`, `Reset`, `Quantidade` e `Limite`, dentro de
+`ns=1;s=Program1.*` por padrão, reproduzindo seu programa standalone.
+Se o projeto do CLP expõe o `PROGRAM Main` do arquivo `plc/Main.st`, altere
+`OPC_PROGRAMA=Main` no `.env`. O diagnóstico verifica ambos em somente leitura.
+
+```ini
+PROCESSO_MODO=opc
+OPC_URL=opc.tcp://127.0.0.1:4843
+OPC_NAMESPACE=1
+OPC_PROGRAMA=Program1
+OPC_HISTORICO_INTERVALO=5
+```
+
+**Velocidade é m/s**, não RPM. O código OPC não fornece temperatura; a tela não
+inventa nenhuma leitura de temperatura. Gráficos consultam a nova tabela
+`pi_lserafim_medicoes_opc`; os eventos continuam em `pi_lserafim_eventos_processo`.
+
+Teste de rede somente leitura: `python testar_opc.py`. Detalhes e diagnóstico em
+`INTEGRACAO_OPC_UA.md`. NUNCA rode dois painéis independentes com botões de
+controle concorrentes sem coordenar seus operadores.

@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sys
 import time
 from datetime import datetime
 
@@ -14,10 +13,6 @@ import pandas as pd
 # Identificadores do grupo/fluxo criados no CloudWatch (Aula 03 do SENAI).
 GRUPO_PADRAO = "/PI/ciberseguranca"
 FLUXO_PADRAO = "streamlit-login"
-
-
-def cloudwatch_ativo() -> bool:
-    return os.getenv("CLOUDWATCH_ATIVO", "0").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _regiao_aws():
@@ -49,44 +44,31 @@ class GerenciadorLog:
     def _limpar(texto) -> str:
         return str(texto).replace("\n", " ").replace("\r", " ").replace(" - ", " / ")[:300]
 
-    def registrar(self, nivel: str, mensagem: str, usuario: str = "sistema") -> bool:
-        """Registra localmente; retorna True somente se a AWS aceitar o evento."""
+    def registrar(self, nivel: str, mensagem: str, usuario: str = "sistema"):
         nivel = nivel.upper()
         if nivel not in ("INFO", "WARNING", "ERROR", "CRITICAL"):
             nivel = "INFO"
         texto = f"{self._limpar(mensagem)} | usuário: {self._limpar(usuario)}"
         self.logger.log(getattr(logging, nivel), texto)
-        if cloudwatch_ativo():
-            return self._enviar_cloudwatch(nivel, self._limpar(mensagem), self._limpar(usuario))
-        return False
+        if os.getenv("CLOUDWATCH_ATIVO", "0") == "1":
+            self._enviar_cloudwatch(nivel, mensagem, usuario)
 
-    def _enviar_cloudwatch(self, nivel, mensagem, usuario) -> bool:
+    def _enviar_cloudwatch(self, nivel, mensagem, usuario):
         """Requer grupo e fluxo de logs previamente existentes e permissão IAM."""
         try:
             import boto3
             grupo = _grupo_aws()
             fluxo = _fluxo_aws()
             cliente = boto3.client("logs", region_name=_regiao_aws())
-            resposta = cliente.put_log_events(
+            cliente.put_log_events(
                 logGroupName=grupo,
                 logStreamName=fluxo,
                 logEvents=[{"timestamp": int(time.time() * 1000),
                             "message": json.dumps({"nivel": nivel, "mensagem": mensagem,
                                                    "usuario": usuario}, ensure_ascii=False)}],
             )
-            status = resposta.get("ResponseMetadata", {}).get("HTTPStatusCode")
-            if status != 200 or resposta.get("rejectedLogEventsInfo"):
-                raise RuntimeError("Evento recusado ou resposta HTTP inesperada")
-            return True
         except Exception as erro:
-            # Evita expor tokens, chaves ou dados da requisição nos logs.
-            codigo = getattr(erro, "response", {}).get("Error", {}).get("Code", "")
-            detalhe = type(erro).__name__ + (f" ({codigo})" if codigo else "")
-            destino = f"{_regiao_aws()} / {_grupo_aws()} / {_fluxo_aws()}"
-            aviso = f"Falha no envio ao CloudWatch: {detalhe} | destino: {destino}"
-            self.logger.error("%s", self._limpar(aviso))
-            print(aviso, file=sys.stderr, flush=True)
-            return False
+            self.logger.error("Falha no envio ao CloudWatch: %s", self._limpar(type(erro).__name__))
 
 
 def ler_logs_local(arquivo="sistema.log") -> pd.DataFrame:
