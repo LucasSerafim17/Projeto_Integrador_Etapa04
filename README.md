@@ -20,7 +20,9 @@ cd Projeto_Integrador_Etapa04
 py -m venv .venv
 .venv\Scripts\activate
 python -m pip install -r requirements.txt
-copy .env.example .env
+REM Se você já tem .env com credenciais AWS, NÃO use o comando de cópia abaixo.
+REM Use-o somente na primeira instalação, quando .env ainda não existe:
+if not exist .env copy .env.example .env
 streamlit run app.py
 ```
 
@@ -44,11 +46,27 @@ A aplicação abrirá em `http://localhost:8501`.
 - **Requisito final:** configurar **MySQL**, como definido no enunciado. Crie o banco de dados `supervisorio` no MySQL e uma conta com permissões adequadas. Edite `DATABASE_URL` no arquivo `.env`, por exemplo: `mysql+pymysql://usuario:senha@127.0.0.1:3306/supervisorio`. As tabelas serão criadas na primeira inicialização. Para senhas com caracteres especiais na URL, aplique codificação de URL. Se iniciar um banco vazio com `APP_MODO_DEMO=0`, defina temporariamente `ADMIN_INICIAL_USUARIO` e `ADMIN_INICIAL_SENHA` (pelo menos 12 caracteres) no `.env` para criar o primeiro administrador; depois retire essas variáveis do `.env`.
 - Nenhuma senha do banco deve ser enviada ao GitHub; `.env` está no `.gitignore`.
 
-## Logs / CloudWatch
+## Logs / CloudWatch — configuração da Aula 03
 
-Os logs são escritos localmente em `sistema.log` através da classe `GerenciadorLog`.
+O aplicativo já registra eventos em `sistema.log` e envia também ao AWS CloudWatch quando `CLOUDWATCH_ATIVO=1`.
+A configuração do projeto foi atualizada para os recursos **já criados no CloudWatch**:
 
-Para enviar também ao **AWS CloudWatch**, crie previamente um *log group* e um *log stream* na AWS, configure credenciais/permissões IAM para `logs:PutLogEvents` e `logs:FilterLogEvents`, preencha `AWS_REGION`, `CLOUDWATCH_LOG_GROUP`, `CLOUDWATCH_LOG_STREAM`, e marque `CLOUDWATCH_ATIVO=1` no `.env`. O envio é feito por evento e a consulta da tela pode ser realizada no CloudWatch. Sem credenciais ou configuração, o sistema continua funcionando apenas com logs locais. **A integração CloudWatch não foi validada em uma conta AWS nesta entrega.**
+```ini
+CLOUDWATCH_ATIVO=1
+AWS_REGION=us-east-1
+CLOUDWATCH_LOG_GROUP=/PI/ciberseguranca
+CLOUDWATCH_LOG_STREAM=streamlit-login
+```
+
+**Se você já criou o `.env` com as credenciais AWS, mantenha esse arquivo e acrescente/substitua somente essas quatro variáveis.** O ZIP inclui um `.env` configurado, sem chaves AWS. Preencha com novas credenciais temporárias (nomes em maiúsculas). Se já utiliza MySQL, preserve seu DATABASE_URL. O programa usa `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` e, quando temporárias, `AWS_SESSION_TOKEN` conforme a Aula 03. Confirme `AWS_REGION` da conta onde o grupo foi criado; se estiver em outra região, ajuste.
+
+O usuário/role AWS precisa conseguir executar `logs:PutLogEvents` e `logs:FilterLogEvents` nesse grupo e fluxo. Como você já os criou, a aplicação não precisa da permissão de criação de grupos/fluxos. Para comprovar a conexão, execute:
+
+```bat
+python testar_cloudwatch.py
+```
+
+O teste usa GerenciadorLog.registrar(), exatamente o mesmo método do login. Ele retorna código de saída 1 quando o envio está desativado ou falha; erros aparecem no terminal e em sistema.log. Depois execute `python -m streamlit run app.py`, faça uma tentativa de login e, na tela **Monitoramento de Segurança**, escolha **AWS CloudWatch** como fonte. O sistema consulta somente o fluxo `streamlit-login`. Se a AWS estiver indisponível, os registros continuam no arquivo local; o envio não deve ser considerado confirmado sem verificar a AWS. **Não foi possível validar a conexão com sua conta AWS nesta entrega. O carregamento do .env usa o caminho da pasta do aplicativo; variáveis já definidas no ambiente têm precedência. Reinicie o Streamlit após alterações.**
 
 ## Limites desta entrega
 
@@ -72,7 +90,7 @@ Projeto_Integrador_Etapa04/
 ├── .env.example
 ├── .gitignore
 └── tests/
-    └── test_dados.py
+    └── test_cloudwatch.py
 ```
 
 ## Sequência para apresentar em sala
@@ -92,4 +110,4 @@ python -m pip install pytest
 python -m pytest -q
 ```
 
-Os testes cobrem o banco de dados e o simulador, sem conexão com Streamlit ou AWS. Esta entrega não inclui teste automatizado de ponta a ponta das interfaces.
+Os testes incluídos simulam a API AWS para verificar envio, desativação, rejeição e falhas do gerenciador. Execute também `python -m unittest discover -s tests -v`. Não validam a AWS real nem a interface completa.

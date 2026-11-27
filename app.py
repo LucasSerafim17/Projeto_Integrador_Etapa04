@@ -4,11 +4,12 @@ Rodar a partir desta pasta:
     streamlit run app.py
 """
 import os
+from pathlib import Path
 
 import streamlit as st
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(dotenv_path=Path(__file__).resolve().with_name(".env"))
 
 from autenticacao import PERMISSOES, logout, tem_permissao  # noqa: E402
 from banco_dados import inicializar_banco, procurar_usuario  # noqa: E402
@@ -20,7 +21,7 @@ from telas import (tela_banco_dados, tela_cadastro_usuarios, tela_graficos,
 st.set_page_config(page_title="Supervisório Industrial | SENAI", page_icon="🏭",
                    layout="wide", initial_sidebar_state="expanded")
 
-ARQUIVO_LOG = "sistema.log"
+ARQUIVO_LOG = str(Path(__file__).resolve().with_name("sistema.log"))
 MODO_DEMO = os.getenv("APP_MODO_DEMO", "1") == "1"
 
 log = GerenciadorLog(ARQUIVO_LOG)

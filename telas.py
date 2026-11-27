@@ -10,7 +10,7 @@ import streamlit as st
 from autenticacao import autenticar, criar_hash, tem_permissao
 from banco_dados import (cadastrar_usuario, editar_usuario, ler_estado,
                          listar_eventos, listar_medicoes, listar_usuarios)
-from classe_gerenciador import ler_logs_cloudwatch, ler_logs_local
+from classe_gerenciador import cloudwatch_ativo, ler_logs_cloudwatch, ler_logs_local
 from simulador import atualizar_simulacao, executar_comando
 
 
@@ -288,8 +288,11 @@ def tela_monitoramento(log, arquivo):
         st.stop()
 
     fontes = ["Arquivo de logs local"]
-    if os.getenv("CLOUDWATCH_ATIVO", "0") == "1":
+    if cloudwatch_ativo():
         fontes.append("AWS CloudWatch")
+        st.caption("Envio ao CloudWatch habilitado. A entrega depende das credenciais e da AWS.")
+    else:
+        st.warning("CloudWatch desabilitado. Defina CLOUDWATCH_ATIVO=1 no .env e reinicie o aplicativo.")
     fonte = st.selectbox("Origem dos logs", fontes)
     try:
         logs = ler_logs_cloudwatch() if fonte == "AWS CloudWatch" else ler_logs_local(arquivo)
